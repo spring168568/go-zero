@@ -17,7 +17,6 @@ import (
 	"github.com/zeromicro/go-zero/core/threading"
 	"go.etcd.io/etcd/api/v3/v3rpc/rpctypes"
 	clientv3 "go.etcd.io/etcd/client/v3"
-	"go.uber.org/zap"
 )
 
 const coolDownDeviation = 0.05
@@ -499,10 +498,7 @@ func DialClient(endpoints []string) (EtcdClient, error) {
 		DialTimeout:         DialTimeout,
 		RejectOldCluster:    true,
 		PermitWithoutStream: true,
-		// Suppress the etcd client's internal zap logger; its messages (e.g.
-		// context deadline exceeded on watch reconnects) are redundant with
-		// go-zero's own error handling and would bypass logx's level setting.
-		Logger: zap.NewNop(),
+		Logger:              EtcdClientLogger,
 	}
 	if account, ok := GetAccount(endpoints); ok {
 		cfg.Username = account.User
