@@ -17,6 +17,7 @@ import (
 	"github.com/zeromicro/go-zero/core/threading"
 	"go.etcd.io/etcd/api/v3/v3rpc/rpctypes"
 	clientv3 "go.etcd.io/etcd/client/v3"
+	"go.uber.org/zap"
 )
 
 const coolDownDeviation = 0.05
@@ -337,7 +338,30 @@ func (c *cluster) monitor(key watchKey, l UpdateListener) error {
 		return err
 	}
 
-	c.addListener(key, l)
+	// Pre-create the watcher entry under lock to prevent a concurrent Monitor()
+	// call from also observing ok==false and spawning a second watch goroutine
+	// for the same key (TOCTOU race between the watcher check in Registry.Monitor
+	// and this call site).
+	c.lock.Lock()
+	if watcher, ok := c.watchers[key]; ok {
+		// Another goroutine already set up (or is setting up) a watch for this
+		// key. Just register the listener and replay any already-observed values.
+		watcher.listeners = append(watcher.listeners, l)
+		kvs := make([]KV, 0, len(watcher.values))
+		for k, v := range watcher.values {
+			kvs = append(kvs, KV{Key: k, Val: v})
+		}
+		c.lock.Unlock()
+		for _, kv := range kvs {
+			l.OnAdd(kv)
+		}
+		return nil
+	}
+	val := newWatchValue()
+	val.listeners = []UpdateListener{l}
+	c.watchers[key] = val
+	c.lock.Unlock()
+
 	rev := c.load(cli, key)
 	c.watchGroup.Run(func() {
 		c.watch(cli, key, rev)
@@ -475,6 +499,10 @@ func DialClient(endpoints []string) (EtcdClient, error) {
 		DialTimeout:         DialTimeout,
 		RejectOldCluster:    true,
 		PermitWithoutStream: true,
+		// Suppress the etcd client's internal zap logger; its messages (e.g.
+		// context deadline exceeded on watch reconnects) are redundant with
+		// go-zero's own error handling and would bypass logx's level setting.
+		Logger: zap.NewNop(),
 	}
 	if account, ok := GetAccount(endpoints); ok {
 		cfg.Username = account.User
